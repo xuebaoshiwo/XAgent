@@ -1,0 +1,15 @@
+# 配置文件（包含敏感信息）
+config.yaml
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 长期记忆数据
+memory/longterm/
+memory/working/
+
+# IDE
+.vscode/
+.idea/

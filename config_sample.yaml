@@ -1,0 +1,18 @@
+default_model: kimi_code_plan
+
+models:
+  minimax:
+    provider: minimax
+    protocol: anthropic
+    api_key: your_key
+    base_url: https://api.minimaxi.com/anthropic
+    model_name: MiniMax-M2.7
+    max_tokens: 64000
+
+  kimi_code_plan:
+    provider: kimi
+    protocol: anthropic
+    api_key: your_key
+    base_url: https://api.kimi.com/coding/
+    model_name: kimi-for-coding
+    max_tokens: 64000

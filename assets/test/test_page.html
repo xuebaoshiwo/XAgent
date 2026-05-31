@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XAgent Browser Extension Test</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Arial, Helvetica, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      background: #f6f7f9;
+      color: #17202a;
+    }
+
+    main {
+      width: min(760px, calc(100vw - 40px));
+      margin: 48px auto;
+      background: white;
+      border: 1px solid #d9dee7;
+      border-radius: 8px;
+      padding: 28px;
+      box-shadow: 0 8px 24px rgba(20, 31, 48, 0.08);
+    }
+
+    h1 {
+      margin: 0 0 18px;
+      font-size: 28px;
+    }
+
+    label {
+      display: block;
+      margin: 18px 0 8px;
+      font-weight: 700;
+    }
+
+    input,
+    textarea {
+      box-sizing: border-box;
+      width: 100%;
+      border: 1px solid #b8c0cc;
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 16px;
+    }
+
+    button,
+    a.button-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 38px;
+      margin-top: 18px;
+      border: 0;
+      border-radius: 6px;
+      padding: 0 16px;
+      background: #175cd3;
+      color: white;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    #result {
+      margin-top: 20px;
+      padding: 12px;
+      border: 1px solid #cfe1c9;
+      border-radius: 6px;
+      background: #f2fbef;
+      min-height: 24px;
+    }
+
+    iframe {
+      box-sizing: border-box;
+      display: block;
+      width: 100%;
+      height: 220px;
+      margin-top: 22px;
+      border: 1px solid #e2b95f;
+      border-radius: 8px;
+      background: #fff8ea;
+    }
+
+    .spacer {
+      height: 820px;
+    }
+
+    #deep-target {
+      background: #0f766e;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>XAgent Browser Extension Test Page</h1>
+    <p>This page is used to validate snapshot, click, type, press, scroll, eval, and screenshot commands.</p>
+
+    <label for="name-input">Name</label>
+    <input id="name-input" name="name" placeholder="Type a name here" autocomplete="off">
+
+    <label for="note-input">Note</label>
+    <textarea id="note-input" name="note" rows="3" placeholder="Type a note here"></textarea>
+
+    <button id="submit-button" type="button">Submit test form</button>
+    <a id="docs-link" class="button-link" href="#deep-target">Jump to deep target</a>
+
+    <div id="result" role="status">Waiting for browser extension commands.</div>
+
+    <iframe id="test-frame" title="XAgent iframe child" src="iframe_child.html?v=iframe-v1"></iframe>
+
+    <div class="spacer"></div>
+    <button id="deep-target" type="button">Deep target button</button>
+  </main>
+
+  <script>
+    document.getElementById("submit-button").addEventListener("click", () => {
+      const name = document.getElementById("name-input").value;
+      const note = document.getElementById("note-input").value;
+      document.getElementById("result").textContent = `Submitted: ${name || "(empty)"} / ${note || "(empty)"}`;
+    });
+
+    document.getElementById("deep-target").addEventListener("click", () => {
+      document.getElementById("result").textContent = "Deep target clicked";
+    });
+  </script>
+</body>
+</html>

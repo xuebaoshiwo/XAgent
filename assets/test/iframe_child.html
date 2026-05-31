@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XAgent Iframe Child</title>
+  <style>
+    body {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 18px;
+      font-family: Arial, Helvetica, sans-serif;
+      background: #fff8ea;
+      color: #202124;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 20px;
+    }
+
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      border: 1px solid #bd9b45;
+      border-radius: 6px;
+      padding: 9px 10px;
+      font-size: 15px;
+    }
+
+    button {
+      margin-top: 12px;
+      border: 0;
+      border-radius: 6px;
+      background: #8a4b00;
+      color: white;
+      min-height: 36px;
+      padding: 0 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    #iframe-result {
+      margin-top: 12px;
+      min-height: 20px;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <h2>Iframe test area</h2>
+  <label for="iframe-input">Iframe input</label>
+  <input id="iframe-input" placeholder="Type inside iframe" autocomplete="off">
+  <button id="iframe-button" type="button">Submit iframe form</button>
+  <div id="iframe-result" role="status">Iframe waiting.</div>
+
+  <script>
+    document.getElementById("iframe-button").addEventListener("click", () => {
+      const value = document.getElementById("iframe-input").value;
+      document.getElementById("iframe-result").textContent = `Iframe submitted: ${value || "(empty)"}`;
+    });
+  </script>
+</body>
+</html>

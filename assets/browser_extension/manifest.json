@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "XAgent Daily Browser Bridge",
+  "version": "0.1.4",
+  "description": "Controls the user's daily Chrome session for XAgent through a local bridge.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "windows",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "action": {
+    "default_title": "XAgent Browser Bridge"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:8765 ws://localhost:8765;"
+  }
+}
