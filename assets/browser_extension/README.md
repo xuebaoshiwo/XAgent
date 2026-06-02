@@ -105,4 +105,4 @@ Examples:
 
 - Chrome internal pages such as `chrome://extensions` cannot be controlled.
 - Element refs like `e1` come from the latest `snapshot` and should be refreshed after navigation or large DOM changes.
-- `eval` is read-only by default and rejects obvious mutating expressions unless `payload.allow_mutation` is true.
+- `eval` runs the provided JavaScript expression directly in the page context.

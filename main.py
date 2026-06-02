@@ -1,6 +1,6 @@
 import argparse
 
-from src.XAgent import XAgen
+from src.XAgent import XAgent
 
 
 def parse_args():
@@ -9,6 +9,11 @@ def parse_args():
         "--model",
         default=None,
         help="Model key in config.yaml. Defaults to config.yaml default_model.",
+    )
+    parser.add_argument(
+        "--memory-model",
+        default="minimax",
+        help="Model key used by MemoryManagerAgent. Defaults to minimax.",
     )
     parser.add_argument(
         "--config",
@@ -30,13 +35,17 @@ def parse_args():
 
 def main():
     args = parse_args()
-    agent = XAgen(
+    agent = XAgent(
         model_key=args.model,
+        memory_model_key=args.memory_model,
         config_path=args.config,
         code_run_root_dir=args.code_root,
         verbose=args.verbose,
     )
-    agent.outer_loop()
+    try:
+        agent.outer_loop()
+    finally:
+        agent.close()
 
 
 if __name__ == "__main__":

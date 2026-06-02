@@ -37,6 +37,8 @@ class LlmMessageHandeler:
 
     def _handle_openai_stream(self, stream) -> LlmHandledMessage:
         text_parts = []
+        reasoning_content_parts = []
+        reasoning_details = []
         tool_call_parts = {}
 
         for chunk in stream:
@@ -47,6 +49,20 @@ class LlmMessageHandeler:
                 content = self._get_value(delta, "content")
                 if content:
                     text_parts.append(content)
+
+                reasoning_content = self._get_value(delta, "reasoning_content")
+                if reasoning_content:
+                    reasoning_content_parts.append(reasoning_content)
+
+                reasoning = self._get_value(delta, "reasoning")
+                if isinstance(reasoning, str) and reasoning:
+                    reasoning_content_parts.append(reasoning)
+
+                delta_reasoning_details = self._get_value(delta, "reasoning_details")
+                if isinstance(delta_reasoning_details, list):
+                    reasoning_details.extend(delta_reasoning_details)
+                elif delta_reasoning_details:
+                    reasoning_details.append(delta_reasoning_details)
 
                 for tool_call in self._get_value(delta, "tool_calls", []) or []:
                     index = self._get_value(tool_call, "index", len(tool_call_parts))
@@ -78,13 +94,20 @@ class LlmMessageHandeler:
                         part["function"]["arguments"] += arguments
 
         text = "".join(text_parts)
+        assistant_message = {
+            "role": "assistant",
+            "content": text,
+        }
+        reasoning_content_text = "".join(reasoning_content_parts)
+        if reasoning_content_text:
+            assistant_message["reasoning_content"] = reasoning_content_text
+        if reasoning_details:
+            assistant_message["reasoning_details"] = reasoning_details
+
         if not tool_call_parts:
             return LlmHandledMessage(
                 kind="natural_language",
-                assistant_message={
-                    "role": "assistant",
-                    "content": text,
-                },
+                assistant_message=assistant_message,
                 content=text,
             )
 
@@ -107,7 +130,7 @@ class LlmMessageHandeler:
         return LlmHandledMessage(
             kind="tool_calls",
             assistant_message={
-                "role": "assistant",
+                **assistant_message,
                 "content": text or None,
                 "tool_calls": assistant_tool_calls,
             },
@@ -140,6 +163,17 @@ class LlmMessageHandeler:
                         "input": self._get_value(content_block, "input", {}) or {},
                         "_partial_json": "",
                     }
+                elif block_type == "thinking":
+                    content_blocks[index] = {
+                        "type": "thinking",
+                        "thinking": self._get_value(content_block, "thinking", "") or "",
+                        "signature": self._get_value(content_block, "signature", "") or "",
+                    }
+                elif block_type == "redacted_thinking":
+                    content_blocks[index] = {
+                        "type": "redacted_thinking",
+                        "data": self._get_value(content_block, "data", "") or "",
+                    }
                 else:
                     ignored_block_indexes.add(index)
 
@@ -153,6 +187,14 @@ class LlmMessageHandeler:
                 elif delta_type == "input_json_delta":
                     block["_partial_json"] = block.get("_partial_json", "") + (
                         self._get_value(delta, "partial_json", "") or ""
+                    )
+                elif delta_type == "thinking_delta":
+                    block["thinking"] = block.get("thinking", "") + (
+                        self._get_value(delta, "thinking", "") or ""
+                    )
+                elif delta_type == "signature_delta":
+                    block["signature"] = block.get("signature", "") + (
+                        self._get_value(delta, "signature", "") or ""
                     )
 
         assistant_content = []
@@ -184,6 +226,23 @@ class LlmMessageHandeler:
                     "input": block.get("input") or {},
                     "parse_error": parse_error,
                     "raw_arguments": partial_json,
+                })
+                continue
+
+            if block["type"] == "thinking":
+                thinking_block = {
+                    "type": "thinking",
+                    "thinking": block.get("thinking", ""),
+                }
+                if block.get("signature"):
+                    thinking_block["signature"] = block["signature"]
+                assistant_content.append(thinking_block)
+                continue
+
+            if block["type"] == "redacted_thinking":
+                assistant_content.append({
+                    "type": "redacted_thinking",
+                    "data": block.get("data", ""),
                 })
 
         text = "".join(text_parts)

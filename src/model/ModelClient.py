@@ -70,6 +70,7 @@ class ModelClient:
     ) -> Iterator[Any]:
         protocol = self.model_config["protocol"]
         messages = self._normalize_messages(messages)
+        kwargs = self._merge_default_request_params(kwargs)
 
         if protocol == "openai":
             yield from self._stream_openai(messages, system=system, raw=raw, **kwargs)
@@ -163,6 +164,85 @@ class ModelClient:
 
         raise ValueError(f"Unsupported model protocol: {protocol}")
 
+    def _merge_default_request_params(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        kwargs = dict(kwargs)
+        disable_thinking = bool(kwargs.pop("disable_thinking", False))
+        merged = {}
+        request_params = self.model_config.get("request_params")
+        if isinstance(request_params, dict):
+            self._merge_request_param_dict(merged, request_params)
+        if disable_thinking:
+            self._remove_thinking_request_params(merged)
+        else:
+            self._merge_request_param_dict(merged, self._thinking_request_params())
+        self._merge_request_param_dict(merged, kwargs)
+        return merged
+
+    @staticmethod
+    def _merge_request_param_dict(target: dict[str, Any], source: dict[str, Any]) -> None:
+        for key, value in source.items():
+            if key == "extra_body" and isinstance(value, dict) and isinstance(target.get(key), dict):
+                target[key] = {
+                    **target[key],
+                    **value,
+                }
+                continue
+            target[key] = value
+
+    def _thinking_request_params(self) -> dict[str, Any]:
+        thinking_config = self.model_config.get("thinking")
+        if thinking_config is None:
+            return {}
+        if isinstance(thinking_config, bool):
+            thinking_config = {"enabled": thinking_config}
+        if not isinstance(thinking_config, dict):
+            raise ValueError("Model thinking config must be a boolean or mapping.")
+
+        enabled = bool(thinking_config.get("enabled", True))
+        protocol = self.model_config["protocol"]
+        if protocol == "anthropic":
+            if not enabled:
+                return {"thinking": {"type": "disabled"}}
+            budget_tokens = int(thinking_config.get("budget_tokens", 16000))
+            return {
+                "thinking": {
+                    "type": "enabled",
+                    "budget_tokens": budget_tokens,
+                }
+            }
+
+        if protocol == "openai":
+            field = str(thinking_config.get("openai_field", "thinking"))
+            if field == "reasoning_effort":
+                return {
+                    "reasoning_effort": thinking_config.get("reasoning_effort", "medium")
+                    if enabled else "minimal"
+                }
+
+            body_value = {"type": "enabled"} if enabled else {"type": "disabled"}
+            if enabled and thinking_config.get("budget_tokens") is not None:
+                body_value["budget_tokens"] = int(thinking_config["budget_tokens"])
+            if enabled and thinking_config.get("keep") is not None:
+                body_value["keep"] = thinking_config["keep"]
+            return {
+                "extra_body": {
+                    field: body_value,
+                }
+            }
+
+        return {}
+
+    @staticmethod
+    def _remove_thinking_request_params(params: dict[str, Any]) -> None:
+        params.pop("thinking", None)
+        params.pop("reasoning_effort", None)
+        extra_body = params.get("extra_body")
+        if isinstance(extra_body, dict):
+            for key in ("thinking", "reasoning", "reasoning_effort"):
+                extra_body.pop(key, None)
+            if not extra_body:
+                params.pop("extra_body", None)
+
     @staticmethod
     def _normalize_protocol(protocol: str) -> str:
         aliases = {
@@ -235,7 +315,7 @@ class ModelClient:
         kwargs: dict[str, Any],
         base_payload: dict[str, Any],
     ) -> dict[str, Any]:
-        sdk_params = {"timeout", "extra_query", "extra_body"}
+        sdk_params = {"timeout", "extra_query"}
         reserved = {"anthropic_version"}
         payload = dict(base_payload)
 
@@ -249,6 +329,12 @@ class ModelClient:
 
         for key, value in kwargs.items():
             if key in reserved or key == "extra_headers" or value is None:
+                continue
+            if key == "extra_body" and isinstance(value, dict) and isinstance(payload.get("extra_body"), dict):
+                payload["extra_body"] = {
+                    **payload["extra_body"],
+                    **value,
+                }
                 continue
             payload[key] = value
 

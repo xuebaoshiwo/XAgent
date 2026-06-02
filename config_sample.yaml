@@ -8,6 +8,9 @@ models:
     base_url: https://api.minimaxi.com/anthropic
     model_name: MiniMax-M2.7
     max_tokens: 64000
+    thinking:
+      enabled: true
+      budget_tokens: 16000
 
   kimi_code_plan:
     provider: kimi
@@ -16,3 +19,6 @@ models:
     base_url: https://api.kimi.com/coding/
     model_name: kimi-for-coding
     max_tokens: 64000
+    thinking:
+      enabled: true
+      budget_tokens: 16000

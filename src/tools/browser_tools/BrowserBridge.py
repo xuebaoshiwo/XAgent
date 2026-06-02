@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import json
+import subprocess
 import threading
 import time
 from typing import Any, Optional
@@ -22,6 +23,7 @@ class BrowserBridge:
         self._counter = 0
         self._hello = None
         self._last_message_at = None
+        self._server = None
         self._lock = threading.Lock()
 
     def start(self, timeout: float = 5.0) -> None:
@@ -36,7 +38,9 @@ class BrowserBridge:
         if not self._started.wait(timeout):
             raise RuntimeError("Browser bridge did not start in time.")
         if self._start_error:
-            raise RuntimeError(f"Browser bridge failed to start: {self._start_error}")
+            owner = self._describe_port_owner()
+            detail = f" {owner}" if owner else ""
+            raise RuntimeError(f"Browser bridge failed to start: {self._start_error}.{detail}")
 
     def call(
         self,
@@ -75,6 +79,7 @@ class BrowserBridge:
             server = self._loop.run_until_complete(
                 websockets.serve(self._handler, self.host, self.port)
             )
+            self._server = server
         except BaseException as exc:
             self._start_error = exc
             self._started.set()
@@ -84,11 +89,15 @@ class BrowserBridge:
         try:
             self._loop.run_forever()
         finally:
+            self._server = None
             server.close()
             self._loop.run_until_complete(server.wait_closed())
             self._loop.close()
 
     async def _handler(self, websocket: Any, path: Optional[str] = None) -> None:
+        old_websocket = self._websocket
+        if old_websocket and not self._is_closed(old_websocket):
+            await old_websocket.close()
         self._websocket = websocket
         self._connected_event.set()
         try:
@@ -98,6 +107,7 @@ class BrowserBridge:
             if self._websocket is websocket:
                 self._websocket = None
                 self._connected_event.clear()
+                self._fail_pending("Browser extension disconnected.")
 
     async def _handle_message(self, websocket: Any, raw_message: str) -> None:
         self._last_message_at = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -125,6 +135,33 @@ class BrowserBridge:
             if future and not future.done():
                 future.set_result(message)
 
+    def _fail_pending(self, message: str) -> None:
+        for future in list(self._pending.values()):
+            if not future.done():
+                future.set_exception(ConnectionError(message))
+        self._pending.clear()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        with self._lock:
+            loop = self._loop
+            thread = self._thread
+            if not loop or not thread or not thread.is_alive():
+                return
+
+        future = asyncio.run_coroutine_threadsafe(self._shutdown(), loop)
+        try:
+            future.result(timeout)
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout)
+
+    async def _shutdown(self) -> None:
+        if self._websocket and not self._is_closed(self._websocket):
+            await self._websocket.close()
+        self._websocket = None
+        self._connected_event.clear()
+        self._fail_pending("Browser bridge stopped.")
+
     async def _call(
         self,
         action: str,
@@ -147,7 +184,13 @@ class BrowserBridge:
         future = self._loop.create_future()
         self._pending[request_id] = future
         await self._websocket.send(json.dumps(request, ensure_ascii=False))
-        response = await asyncio.wait_for(future, timeout=timeout)
+        try:
+            response = await asyncio.wait_for(future, timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            self._pending.pop(request_id, None)
+            raise TimeoutError(
+                f"Browser command timed out after {timeout:.1f}s waiting for extension response: {action}"
+            ) from exc
         if not response.get("ok"):
             error = response.get("error") or {}
             code = error.get("code") or "browser_error"
@@ -171,6 +214,29 @@ class BrowserBridge:
             return bool(websocket.closed)
         state = getattr(websocket, "state", None)
         return str(state).upper().endswith("CLOSED")
+
+    def _describe_port_owner(self) -> str:
+        try:
+            command = (
+                f"Get-NetTCPConnection -LocalPort {int(self.port)} -State Listen "
+                "-ErrorAction SilentlyContinue | "
+                "Select-Object -First 1 -ExpandProperty OwningProcess"
+            )
+            completed = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", command],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3,
+            )
+        except Exception:
+            return ""
+
+        pid_text = completed.stdout.strip()
+        if not pid_text:
+            return ""
+        return f"Port {self.port} is already owned by process {pid_text}."
 
 
 _BRIDGE = BrowserBridge()

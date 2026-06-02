@@ -134,22 +134,35 @@ class BrowserStatus(Tool):
     def __init__(self):
         super().__init__()
         self.name = "browser_status"
-        self.description = "Start bridge and report Chrome extension connection status."
+        self.description = "Start bridge, wait briefly for the Chrome extension, and report connection status."
         self.input_schema = {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "connect_timeout": {
+                    "type": "number",
+                    "description": "Seconds to wait for the extension to connect.",
+                    "minimum": 0,
+                    "default": 3,
+                },
+            },
             "additionalProperties": False,
         }
 
-    def run(self):
+    def run(self, connect_timeout=3):
         bridge = get_browser_bridge()
-        status = bridge.local_status()
-        if not status["extension_connected"]:
-            return status
         try:
-            status["browser"] = bridge.call("status", timeout=3, connect_timeout=1)
+            browser_status = bridge.call(
+                "status",
+                timeout=3,
+                connect_timeout=float(connect_timeout or 0),
+            )
         except Exception as exc:
+            status = bridge.local_status()
             status["browser_error"] = str(exc)
+            return status
+
+        status = bridge.local_status()
+        status["browser"] = browser_status
         return status
 
 
@@ -359,13 +372,12 @@ class BrowserClick(Tool):
     def __init__(self):
         super().__init__()
         self.name = "browser_click"
-        self.description = "Click an element by ref, selector, or text."
+        self.description = "Click an element by ref from browser_snapshot or by CSS selector. Text lookup is intentionally unsupported; use browser_snapshot first."
         self.input_schema = {
             "type": "object",
             "properties": {
                 "ref": {"type": "string", "description": "Element ref from browser_snapshot."},
                 "selector": {"type": "string", "description": "CSS selector."},
-                "text": {"type": "string", "description": "Element text."},
                 "tab_id": {"type": "integer", "description": "Tab id. Defaults to active tab."},
                 "exact": {"type": "boolean", "default": False},
                 "mode": {"type": "string", "enum": ["human_like", "fast"], "default": "human_like"},
@@ -376,22 +388,30 @@ class BrowserClick(Tool):
                 },
             },
             "additionalProperties": False,
+            "anyOf": [
+                {"required": ["ref"]},
+                {"required": ["selector"]},
+            ],
         }
 
     def run(
         self,
         ref=None,
         selector=None,
-        text=None,
         tab_id=None,
         exact=False,
         mode="human_like",
         disable_js_fallback=False,
+        **kwargs,
     ):
+        if kwargs.get("text") is not None:
+            raise ValueError("browser_click no longer supports text lookup. Use browser_snapshot to get a ref or selector first.")
+        if not ref and not selector:
+            raise ValueError("browser_click requires ref or selector.")
+
         payload = {
             "ref": ref,
             "selector": selector,
-            "text": text,
             "exact": exact,
             "mode": mode,
             "disable_js_fallback": disable_js_fallback,
@@ -495,22 +515,21 @@ class BrowserEval(Tool):
     def __init__(self):
         super().__init__()
         self.name = "browser_eval"
-        self.description = "Run page JS; read-only unless allow_mutation is true."
+        self.description = "Run page JavaScript in Chrome."
         self.input_schema = {
             "type": "object",
             "properties": {
                 "expression": {"type": "string", "description": "JavaScript expression."},
                 "tab_id": {"type": "integer", "description": "Tab id. Defaults to active tab."},
-                "allow_mutation": {"type": "boolean", "default": False},
             },
             "required": ["expression"],
             "additionalProperties": False,
         }
 
-    def run(self, expression, tab_id=None, allow_mutation=False):
+    def run(self, expression, tab_id=None):
         return _command(
             "eval",
-            {"expression": expression, "allow_mutation": allow_mutation},
+            {"expression": expression},
             tab_id=tab_id,
             timeout=10,
         )

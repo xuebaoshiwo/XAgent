@@ -4,16 +4,73 @@ const BRIDGE_URL = "ws://127.0.0.1:8765/browser";
 const PROTOCOL_VERSION = "0.1.4";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
 const DEFAULT_POINTER_POSITION = { x: 80, y: 120 };
+const COMMAND_TIMEOUT_MS = {
+  status: 5000,
+  tabs: 8000,
+  activate_tab: 8000,
+  new_tab: 10000,
+  navigate: 12000,
+  snapshot: 14000,
+  click: 18000,
+  type: 28000,
+  press: 8000,
+  scroll: 10000,
+  eval: 10000,
+  screenshot: 14000
+};
+const CHROME_API_TIMEOUT_MS = 8000;
+const DEBUGGER_API_TIMEOUT_MS = 6000;
+const RECONNECT_ALARM_NAME = "xagent_bridge_reconnect";
+const RECONNECT_INTERVAL_MS = 2000;
 
 let socket = null;
 let keepAliveTimer = null;
-let reconnectAttempt = 0;
 let lastConnectedAt = null;
 let reconnectAlarmScheduled = false;
 let lastPointerPosition = { ...DEFAULT_POINTER_POSITION };
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout(promise, timeoutMs, code, message) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(commandError(code, message, true));
+    }, timeoutMs);
+
+    Promise.resolve(promise).then(
+      (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+function commandTimeoutMs(action, payload = {}) {
+  const explicitTimeout = Number(payload.timeout_ms || payload.command_timeout_ms || 0);
+  if (explicitTimeout > 0) {
+    return explicitTimeout;
+  }
+  return COMMAND_TIMEOUT_MS[action] || 15000;
 }
 
 function isSocketOpen() {
@@ -32,11 +89,9 @@ function scheduleReconnect() {
   if (reconnectAlarmScheduled) {
     return;
   }
-  const delay = Math.min(30000, 1000 * Math.pow(2, reconnectAttempt));
-  reconnectAttempt += 1;
   reconnectAlarmScheduled = true;
-  chrome.alarms.create("xagent_bridge_reconnect", {
-    when: Date.now() + delay
+  chrome.alarms.create(RECONNECT_ALARM_NAME, {
+    when: Date.now() + RECONNECT_INTERVAL_MS
   });
 }
 
@@ -66,9 +121,8 @@ function connectBridge() {
   socket = new WebSocket(BRIDGE_URL);
 
   socket.onopen = () => {
-    reconnectAttempt = 0;
     reconnectAlarmScheduled = false;
-    chrome.alarms.clear("xagent_bridge_reconnect");
+    chrome.alarms.clear(RECONNECT_ALARM_NAME);
     lastConnectedAt = new Date().toISOString();
     startKeepAlive();
     sendToBridge({
@@ -98,6 +152,7 @@ function connectBridge() {
   };
 
   socket.onclose = () => {
+    socket = null;
     stopKeepAlive();
     scheduleReconnect();
   };
@@ -136,7 +191,13 @@ async function handleBridgeMessage(rawMessage) {
 
   const id = message.id || crypto.randomUUID();
   try {
-    const data = await handleCommand(message);
+    const timeoutMs = commandTimeoutMs(message.action, message.payload || {});
+    const data = await withTimeout(
+      handleCommand(message),
+      timeoutMs,
+      "command_timeout",
+      `Browser action timed out after ${timeoutMs}ms: ${message.action}`
+    );
     sendToBridge({
       type: "response",
       id,
@@ -277,6 +338,13 @@ async function commandSnapshot(tabId, payload) {
 }
 
 async function commandClick(tabId, payload) {
+  if (payload.text && !payload.ref && !payload.selector) {
+    throw commandError(
+      "text_click_unsupported",
+      "Click by text is unsupported. Use snapshot to get a ref or selector first.",
+      false
+    );
+  }
   const resolvedTabId = await resolveTabId(tabId);
   await commandActivateTab(resolvedTabId);
   await assertControllableTab(resolvedTabId);
@@ -489,12 +557,6 @@ async function commandEval(tabId, payload) {
   if (!expression.trim()) {
     throw commandError("empty_expression", "eval requires payload.expression.");
   }
-  if (!payload.allow_mutation && looksMutatingExpression(expression)) {
-    throw commandError(
-      "mutation_not_allowed",
-      "eval is read-only by default. Set payload.allow_mutation to true for mutating expressions."
-    );
-  }
 
   return withDebugger(resolvedTabId, async (debuggee) => {
     const result = await debuggerCommand(debuggee, "Runtime.evaluate", {
@@ -542,7 +604,11 @@ async function locateTarget(tabId, payload) {
   }, frameId !== undefined ? { frameId } : {});
 
   if (!location || !location.found) {
-    throw commandError("target_not_found", "Could not find the requested page target.", true);
+    const reason = location && location.reason ? location.reason : "target_not_found";
+    const details = location && location.text_search
+      ? ` text_search=${JSON.stringify(location.text_search)}`
+      : "";
+    throw commandError(reason, `Could not find the requested page target.${details}`, true);
   }
   if (location.element.disabled) {
     throw commandError("target_disabled", "The requested page target is disabled.", true);
@@ -557,22 +623,32 @@ async function locateTarget(tabId, payload) {
 }
 
 async function executePageSnapshots(tabId, payload) {
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    files: ["page_helper.js"]
-  });
+  await withTimeout(
+    chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ["page_helper.js"]
+    }),
+    CHROME_API_TIMEOUT_MS,
+    "scripting_timeout",
+    "Timed out injecting page_helper.js for snapshot."
+  );
 
-  const results = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: (helperPayload) => {
-      const helper = window.__XAGENT_PAGE_HELPER__;
-      if (!helper || typeof helper.snapshot !== "function") {
-        throw new Error("XAgent page helper snapshot method not available.");
-      }
-      return helper.snapshot(helperPayload || {});
-    },
-    args: [payload || {}]
-  });
+  const results = await withTimeout(
+    chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: (helperPayload) => {
+        const helper = window.__XAGENT_PAGE_HELPER__;
+        if (!helper || typeof helper.snapshot !== "function") {
+          throw new Error("XAgent page helper snapshot method not available.");
+        }
+        return helper.snapshot(helperPayload || {});
+      },
+      args: [payload || {}]
+    }),
+    CHROME_API_TIMEOUT_MS,
+    "scripting_timeout",
+    "Timed out collecting page snapshot."
+  );
 
   if (!results || !results.length) {
     throw commandError("script_no_result", "Page helper returned no frame snapshots.", true);
@@ -585,22 +661,32 @@ async function executePageHelper(tabId, method, payload, options = {}) {
     ? { tabId, frameIds: [Number(options.frameId)] }
     : { tabId };
 
-  await chrome.scripting.executeScript({
-    target,
-    files: ["page_helper.js"]
-  });
+  await withTimeout(
+    chrome.scripting.executeScript({
+      target,
+      files: ["page_helper.js"]
+    }),
+    CHROME_API_TIMEOUT_MS,
+    "scripting_timeout",
+    `Timed out injecting page_helper.js for ${method}.`
+  );
 
-  const results = await chrome.scripting.executeScript({
-    target,
-    func: (helperMethod, helperPayload) => {
-      const helper = window.__XAGENT_PAGE_HELPER__;
-      if (!helper || typeof helper[helperMethod] !== "function") {
-        throw new Error(`XAgent page helper method not available: ${helperMethod}`);
-      }
-      return helper[helperMethod](helperPayload || {});
-    },
-    args: [method, payload || {}]
-  });
+  const results = await withTimeout(
+    chrome.scripting.executeScript({
+      target,
+      func: (helperMethod, helperPayload) => {
+        const helper = window.__XAGENT_PAGE_HELPER__;
+        if (!helper || typeof helper[helperMethod] !== "function") {
+          throw new Error(`XAgent page helper method not available: ${helperMethod}`);
+        }
+        return helper[helperMethod](helperPayload || {});
+      },
+      args: [method, payload || {}]
+    }),
+    CHROME_API_TIMEOUT_MS,
+    "scripting_timeout",
+    `Timed out executing page helper method: ${method}.`
+  );
 
   if (!results || !results.length) {
     throw commandError("script_no_result", "Page helper returned no result.", true);
@@ -774,28 +860,69 @@ async function withDebugger(tabId, callback) {
 }
 
 function attachDebugger(debuggee) {
-  return new Promise((resolve, reject) => {
-    chrome.debugger.attach(debuggee, DEBUGGER_PROTOCOL_VERSION, () => {
-      const error = chrome.runtime.lastError;
-      if (error) {
-        reject(commandError("debugger_attach_failed", error.message, true));
-        return;
-      }
-      resolve();
-    });
-  });
+  return debuggerCallback(
+    (done) => chrome.debugger.attach(debuggee, DEBUGGER_PROTOCOL_VERSION, done),
+    DEBUGGER_API_TIMEOUT_MS,
+    "debugger_attach_timeout",
+    "Timed out attaching Chrome debugger.",
+    "debugger_attach_failed"
+  );
 }
 
 function detachDebugger(debuggee) {
+  return debuggerCallback(
+    (done) => chrome.debugger.detach(debuggee, done),
+    DEBUGGER_API_TIMEOUT_MS,
+    "debugger_detach_timeout",
+    "Timed out detaching Chrome debugger.",
+    "debugger_detach_failed"
+  );
+}
+
+function debuggerCommand(debuggee, method, params) {
+  return debuggerCallback(
+    (done) => chrome.debugger.sendCommand(debuggee, method, params || {}, done),
+    DEBUGGER_API_TIMEOUT_MS,
+    "debugger_command_timeout",
+    `Timed out sending Chrome debugger command: ${method}`,
+    "debugger_command_failed"
+  );
+}
+
+function debuggerCallback(start, timeoutMs, timeoutCode, timeoutMessage, errorCode) {
   return new Promise((resolve, reject) => {
-    chrome.debugger.detach(debuggee, () => {
-      const error = chrome.runtime.lastError;
-      if (error) {
-        reject(commandError("debugger_detach_failed", error.message, true));
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
         return;
       }
-      resolve();
-    });
+      settled = true;
+      reject(commandError(timeoutCode, timeoutMessage, true));
+    }, timeoutMs);
+
+    const finish = (result) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      const error = chrome.runtime.lastError;
+      if (error) {
+        reject(commandError(errorCode, error.message, true));
+        return;
+      }
+      resolve(result || {});
+    };
+
+    try {
+      start(finish);
+    } catch (error) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    }
   });
 }
 
@@ -824,19 +951,6 @@ function errorMessage(error) {
     return "";
   }
   return error.message || error.stack || error.name || String(error);
-}
-
-function debuggerCommand(debuggee, method, params) {
-  return new Promise((resolve, reject) => {
-    chrome.debugger.sendCommand(debuggee, method, params || {}, (result) => {
-      const error = chrome.runtime.lastError;
-      if (error) {
-        reject(commandError("debugger_command_failed", `${method}: ${error.message}`, true));
-        return;
-      }
-      resolve(result || {});
-    });
-  });
 }
 
 async function movePointerLikeHuman(debuggee, plan) {
@@ -1111,26 +1225,6 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function looksMutatingExpression(expression) {
-  const source = expression
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\/\/.*$/gm, "")
-    .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "");
-  const mutatingPatterns = [
-    /\bdocument\s*\.\s*cookie\s*=/,
-    /\b(?:localStorage|sessionStorage)\s*\.\s*(?:setItem|removeItem|clear)\s*\(/,
-    /\bindexedDB\s*\.\s*(?:deleteDatabase|open)\s*\(/,
-    /\b(fetch|XMLHttpRequest|sendBeacon)\b/,
-    /\.(click|submit|remove|append|appendChild|prepend|replaceWith|insertAdjacent|insertBefore|setAttribute|removeAttribute)\s*\(/,
-    /\.classList\s*\.\s*(?:add|remove|toggle|replace)\s*\(/,
-    /\.(?:value|checked|textContent|innerText|innerHTML|outerHTML|src|href)\s*=/,
-    /\.style\s*\.[a-zA-Z-]+\s*=/,
-    /\b(?:location|window\.location)\s*(?:=|\.)/,
-    /\bhistory\s*\.\s*(?:pushState|replaceState|go|back|forward)\s*\(/
-  ];
-  return mutatingPatterns.some((pattern) => pattern.test(source));
-}
-
 function normalizeKeySpec(input) {
   const raw = String(input || "").trim();
   if (!raw) {
@@ -1202,8 +1296,18 @@ chrome.runtime.onStartup.addListener(() => {
   connectBridge();
 });
 
+chrome.runtime.onMessage.addListener((_message, _sender, sendResponse) => {
+  connectBridge();
+  sendResponse({ ok: true, connected: isSocketOpen() });
+  return false;
+});
+
+chrome.action.onClicked.addListener(() => {
+  connectBridge();
+});
+
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "xagent_bridge_reconnect") {
+  if (alarm.name === RECONNECT_ALARM_NAME) {
     reconnectAlarmScheduled = false;
     connectBridge();
   }
