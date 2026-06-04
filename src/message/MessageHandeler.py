@@ -9,6 +9,7 @@ class LlmHandledMessage:
     assistant_message: dict
     content: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    token_usage: dict[str, int] = field(default_factory=dict)
 
 
 class UserMessageHandeler:
@@ -40,8 +41,10 @@ class LlmMessageHandeler:
         reasoning_content_parts = []
         reasoning_details = []
         tool_call_parts = {}
+        token_usage: dict[str, int] = {}
 
         for chunk in stream:
+            self._merge_token_usage(token_usage, self._get_value(chunk, "usage"))
             choices = self._get_value(chunk, "choices", []) or []
             for choice in choices:
                 delta = self._get_value(choice, "delta", {}) or {}
@@ -109,6 +112,7 @@ class LlmMessageHandeler:
                 kind="natural_language",
                 assistant_message=assistant_message,
                 content=text,
+                token_usage=token_usage,
             )
 
         tool_calls = []
@@ -136,15 +140,28 @@ class LlmMessageHandeler:
             },
             content=text,
             tool_calls=tool_calls,
+            token_usage=token_usage,
         )
 
     def _handle_anthropic_stream(self, stream) -> LlmHandledMessage:
         content_blocks = {}
         ignored_block_indexes = set()
+        token_usage: dict[str, int] = {}
 
         for event in stream:
             event_type = self._get_value(event, "type")
             index = self._get_value(event, "index")
+            self._merge_token_usage(token_usage, self._get_value(event, "usage"))
+
+            if event_type == "message_start":
+                message = self._get_value(event, "message", {}) or {}
+                self._merge_token_usage(token_usage, self._get_value(message, "usage"))
+                continue
+
+            if event_type == "message_delta":
+                delta = self._get_value(event, "delta", {}) or {}
+                self._merge_token_usage(token_usage, self._get_value(delta, "usage"))
+                continue
 
             if event_type == "content_block_start":
                 content_block = self._get_value(event, "content_block", {}) or {}
@@ -257,6 +274,7 @@ class LlmMessageHandeler:
                     "content": assistant_content,
                 },
                 content=text,
+                token_usage=token_usage,
             )
 
         return LlmHandledMessage(
@@ -267,6 +285,7 @@ class LlmMessageHandeler:
             },
             content=text,
             tool_calls=tool_calls,
+            token_usage=token_usage,
         )
 
     @staticmethod
@@ -290,3 +309,38 @@ class LlmMessageHandeler:
         if isinstance(source, dict):
             return source.get(key, default)
         return getattr(source, key, default)
+
+    @classmethod
+    def _merge_token_usage(cls, target: dict[str, int], usage: Any) -> None:
+        normalized = cls._normalize_token_usage(usage)
+        for key, value in normalized.items():
+            target[key] = value
+        if "total_tokens" not in normalized and (
+            "input_tokens" in target or "output_tokens" in target
+        ):
+            target["total_tokens"] = target.get("input_tokens", 0) + target.get("output_tokens", 0)
+
+    @classmethod
+    def _normalize_token_usage(cls, usage: Any) -> dict[str, int]:
+        if not usage:
+            return {}
+
+        normalized: dict[str, int] = {}
+        field_map = {
+            "prompt_tokens": "input_tokens",
+            "completion_tokens": "output_tokens",
+            "input_tokens": "input_tokens",
+            "output_tokens": "output_tokens",
+            "total_tokens": "total_tokens",
+            "cache_creation_input_tokens": "cache_creation_input_tokens",
+            "cache_read_input_tokens": "cache_read_input_tokens",
+        }
+        for source_key, target_key in field_map.items():
+            value = cls._get_value(usage, source_key)
+            if value is None:
+                continue
+            try:
+                normalized[target_key] = int(value)
+            except (TypeError, ValueError):
+                continue
+        return normalized

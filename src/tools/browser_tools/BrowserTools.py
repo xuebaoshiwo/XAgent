@@ -253,19 +253,44 @@ class BrowserSnapshot(Tool):
     def __init__(self):
         super().__init__()
         self.name = "browser_snapshot"
-        self.description = "Return compact page text and interactive elements."
+        self.description = (
+            "Return page text and elements. Prefer compact mode. If the target "
+            "element is missing or text is truncated, first increase max_item or "
+            "max_text_char; use detail='all' only as a fallback."
+        )
         self.input_schema = {
             "type": "object",
             "properties": {
                 "tab_id": {"type": "integer", "description": "Tab id. Defaults to active tab."},
                 "view": {"type": "string", "enum": ["both", "elements", "text"], "default": "both"},
-                "max_text_chars": {"type": "integer", "minimum": 0, "default": 1200},
-                "max_elements": {"type": "integer", "minimum": 0, "default": 80},
-                "max_element_text_chars": {"type": "integer", "minimum": 1, "default": 120},
-                "element_strategy": {"type": "string", "enum": ["interactive", "all"], "default": "interactive"},
-                "include_rect": {"type": "boolean", "default": False},
-                "include_selector": {"type": "boolean", "default": False},
-                "include_empty_elements": {"type": "boolean", "default": False},
+                "max_item": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 80,
+                    "description": (
+                        "Maximum elements returned in compact mode. If the target "
+                        "element is missing, increase this value before using all."
+                    ),
+                },
+                "max_text_char": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 1200,
+                    "description": (
+                        "Maximum page text characters returned in compact mode. If "
+                        "important text is truncated and you need the full content, "
+                        "increase this value before using all."
+                    ),
+                },
+                "detail": {
+                    "type": "string",
+                    "enum": ["compact", "all"],
+                    "default": "compact",
+                    "description": (
+                        "Use compact first. If the target is missing or text is "
+                        "truncated, increase max_item/max_text_char before using all."
+                    ),
+                },
             },
             "additionalProperties": False,
         }
@@ -274,24 +299,34 @@ class BrowserSnapshot(Tool):
         self,
         tab_id=None,
         view="both",
-        max_text_chars=1200,
-        max_elements=80,
-        max_element_text_chars=120,
-        element_strategy="interactive",
-        include_rect=False,
-        include_selector=False,
-        include_empty_elements=False,
+        max_item=80,
+        max_text_char=1200,
+        detail="compact",
     ):
-        max_text_chars = _positive_int(max_text_chars, 1200, minimum=0)
-        max_elements = _positive_int(max_elements, 80, minimum=0)
-        raw = _command(
-            "snapshot",
+        if detail not in {"compact", "all"}:
+            raise ValueError("detail must be 'compact' or 'all'.")
+
+        max_text_char = _positive_int(max_text_char, 1200, minimum=0)
+        max_item = _positive_int(max_item, 80, minimum=0)
+        is_all_detail = detail == "all"
+        request_payload = (
             {
-                "element_strategy": element_strategy,
-                "raw_text_chars": max(max_text_chars, 30000),
+                "element_strategy": "all",
+                "raw_text_chars": 1000000,
+                "raw_element_limit": 100000,
+                "max_scan_elements": 100000,
+            }
+            if is_all_detail
+            else {
+                "element_strategy": "interactive",
+                "raw_text_chars": max(max_text_char, 30000),
                 "raw_element_limit": 2500,
                 "max_scan_elements": 10000,
-            },
+            }
+        )
+        raw = _command(
+            "snapshot",
+            request_payload,
             tab_id=tab_id,
             timeout=15,
         )
@@ -300,24 +335,33 @@ class BrowserSnapshot(Tool):
             "title": raw.get("title"),
         }
         if view in ("both", "text"):
-            result["text"] = _truncate(raw.get("text", ""), max_text_chars)
-            result["text_truncated"] = len(str(raw.get("text", ""))) > max_text_chars
+            raw_text = raw.get("text", "")
+            if is_all_detail:
+                result["text"] = raw_text
+                result["text_truncated"] = len(str(raw_text)) >= 1000000
+            else:
+                result["text"] = _truncate(raw_text, max_text_char)
+                result["text_truncated"] = len(str(raw_text)) > max_text_char
         if view in ("both", "elements"):
-            raw_elements = _rank_snapshot_elements(
-                raw.get("elements", []),
-                bool(include_empty_elements),
-            )
-            elements = raw_elements[:max_elements]
-            result["elements"] = [
-                self._compact_element(
-                    element,
-                    int(max_element_text_chars),
-                    bool(include_rect),
-                    bool(include_selector),
+            if is_all_detail:
+                result["elements"] = raw.get("elements", [])
+                result["elements_truncated"] = bool(raw.get("truncated_elements"))
+            else:
+                raw_elements = _rank_snapshot_elements(
+                    raw.get("elements", []),
+                    False,
                 )
-                for element in elements
-            ]
-            result["elements_truncated"] = len(raw_elements) > len(elements) or bool(raw.get("truncated_elements"))
+                elements = raw_elements[:max_item]
+                result["elements"] = [
+                    self._compact_element(
+                        element,
+                        120,
+                        False,
+                        False,
+                    )
+                    for element in elements
+                ]
+                result["elements_truncated"] = len(raw_elements) > len(elements) or bool(raw.get("truncated_elements"))
         result["frames"] = [
             {
                 "frame_id": frame.get("frame_id"),

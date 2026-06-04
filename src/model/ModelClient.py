@@ -90,6 +90,7 @@ class ModelClient:
         **kwargs: Any,
     ) -> Iterator[Any]:
         request_messages = self._with_system_message(messages, system)
+        kwargs = self._with_openai_stream_usage(kwargs)
         request_params = self._build_request_params(
             kwargs,
             {
@@ -145,6 +146,20 @@ class ModelClient:
                 text = self._get_value(delta, "text")
                 if text:
                     yield text
+
+    @staticmethod
+    def _with_openai_stream_usage(kwargs: dict[str, Any]) -> dict[str, Any]:
+        kwargs = dict(kwargs)
+        stream_options = kwargs.get("stream_options")
+        if stream_options is None:
+            stream_options = {}
+        elif not isinstance(stream_options, dict):
+            return kwargs
+
+        stream_options = dict(stream_options)
+        stream_options.setdefault("include_usage", True)
+        kwargs["stream_options"] = stream_options
+        return kwargs
 
     def _build_client(self) -> Any:
         protocol = self.model_config["protocol"]

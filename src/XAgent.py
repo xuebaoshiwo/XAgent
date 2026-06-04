@@ -22,12 +22,7 @@ class XAgent:
             model_key=model_key,
             config_path=config_path,
         )
-        self.memory_model_client = ModelClient(
-            model_key=memory_model_key,
-            config_path=config_path,
-        )
         self.model_protocol = self.model_client.model_config["protocol"]
-        self.memory_model_protocol = self.memory_model_client.model_config["protocol"]
         self.tool_protocol = self.model_protocol
 
         self.system_prompt = SystemPromptLoader(
@@ -37,9 +32,9 @@ class XAgent:
         self.user_message_handeler = UserMessageHandeler(self.tool_protocol)
         self.llm_message_handeler = LlmMessageHandeler(self.tool_protocol)
         self.memory_manager = MemoryManagerAgent(
-            model_client=self.memory_model_client,
             protocol=self.tool_protocol,
-            compact_protocol=self.memory_model_protocol,
+            config_path=config_path,
+            memory_model_key=memory_model_key,
             verbose=verbose,
         )
 
@@ -106,7 +101,11 @@ class XAgent:
                     **model_kwargs,
                 )
             )
-            self.memory_manager.append_assistant_message(handled_message.assistant_message)
+            self.memory_manager.append_assistant_message(
+                handled_message.assistant_message,
+                message_kind=handled_message.kind,
+                token_usage=handled_message.token_usage,
+            )
 
             if self.verbose:
                 if handled_message.assistant_message:

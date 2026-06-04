@@ -1,5 +1,15 @@
 default_model: kimi_code_plan
 
+working_memory:
+  level2_compact:
+    enabled: true
+  level3_compact:
+    enabled: true
+    model: minimax
+    context_usage_ratio: 0.1
+    threshold_chars: 500
+    thinking_enabled: false
+
 models:
   minimax:
     provider: minimax

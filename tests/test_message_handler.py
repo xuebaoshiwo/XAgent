@@ -107,6 +107,66 @@ class LlmMessageHandelerTest(unittest.TestCase):
         self.assertEqual(handled.assistant_message["content"], "answer")
         self.assertEqual(handled.assistant_message["reasoning_content"], "think ")
 
+    def test_openai_stream_usage_is_normalized(self):
+        handled = LlmMessageHandeler("openai").handle(iter([
+            {"choices": [{"delta": {"content": "hello"}}]},
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 123,
+                    "completion_tokens": 7,
+                    "total_tokens": 130,
+                },
+            },
+        ]))
+
+        self.assertEqual(handled.content, "hello")
+        self.assertEqual(handled.token_usage["input_tokens"], 123)
+        self.assertEqual(handled.token_usage["output_tokens"], 7)
+        self.assertEqual(handled.token_usage["total_tokens"], 130)
+
+    def test_anthropic_stream_usage_is_normalized(self):
+        handled = LlmMessageHandeler("anthropic").handle(iter([
+            {
+                "type": "message_start",
+                "message": {
+                    "usage": {
+                        "input_tokens": 200,
+                        "output_tokens": 1,
+                    }
+                },
+            },
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {
+                    "type": "text",
+                    "text": "",
+                },
+            },
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {
+                    "type": "text_delta",
+                    "text": "hello",
+                },
+            },
+            {
+                "type": "message_delta",
+                "delta": {
+                    "usage": {
+                        "output_tokens": 9,
+                    }
+                },
+            },
+        ]))
+
+        self.assertEqual(handled.content, "hello")
+        self.assertEqual(handled.token_usage["input_tokens"], 200)
+        self.assertEqual(handled.token_usage["output_tokens"], 9)
+        self.assertEqual(handled.token_usage["total_tokens"], 209)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,6 +85,24 @@ class ModelClientThinkingConfigTest(unittest.TestCase):
             },
         })
 
+    def test_openai_stream_usage_option_is_enabled_by_default(self):
+        params = ModelClient._with_openai_stream_usage({})
+
+        self.assertEqual(params["stream_options"], {"include_usage": True})
+
+    def test_openai_stream_usage_option_preserves_existing_options(self):
+        params = ModelClient._with_openai_stream_usage({
+            "stream_options": {
+                "include_usage": False,
+                "custom": "value",
+            }
+        })
+
+        self.assertEqual(params["stream_options"], {
+            "include_usage": False,
+            "custom": "value",
+        })
+
 
 if __name__ == "__main__":
     unittest.main()
